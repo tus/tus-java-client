@@ -25,6 +25,7 @@ import org.junit.Test;
 import org.mockserver.model.HttpRequest;
 import org.mockserver.model.HttpResponse;
 import org.mockserver.socket.PortFactory;
+import org.mockserver.verify.VerificationTimes;
 
 /**
  * Test class for {@link TusUploader}.
@@ -396,5 +397,97 @@ public class TestTusUploader extends MockServerProvider {
         } finally {
             assertTrue(exceptionThrown);
         }
+    }
+
+    /**
+     * Verifies, that no additional empty PATCH request is sent if the upload's size is an exact multiple of the
+     * request payload size.
+     * @throws Exception
+     */
+    @Test
+    public void testNoEmptyRequestIfSizeIsMultipleOfPayloadSize() throws Exception {
+        byte[] content = "hello".getBytes();
+
+        mockServer.when(new HttpRequest()
+                .withPath("/files/multiple")
+                .withHeader("Upload-Offset", "0")
+                .withBody(content))
+                .respond(new HttpResponse()
+                        .withStatusCode(204)
+                        .withHeader("Tus-Resumable", TusClient.TUS_VERSION)
+                        .withHeader("Upload-Offset", "5"));
+
+        TusClient client = new TusClient();
+        URL uploadUrl = new URL(mockServerURL + "/multiple");
+        TusInputStream input = new TusInputStream(new ByteArrayInputStream(content));
+        TusUpload upload = new TusUpload();
+        upload.setSize(5);
+
+        TusUploader uploader = new TusUploader(client, upload, uploadUrl, input, 0);
+        uploader.setRequestPayloadSize(5);
+
+        assertEquals(5, uploader.uploadChunk());
+        assertEquals(-1, uploader.uploadChunk());
+        uploader.finish();
+
+        mockServer.verify(new HttpRequest().withPath("/files/multiple"), VerificationTimes.exactly(1));
+    }
+
+    /**
+     * Verifies, that no request is sent by {@link TusUploader#uploadChunk()} if the resumed upload is already complete.
+     * @throws Exception
+     */
+    @Test
+    public void testNoRequestIfUploadIsComplete() throws Exception {
+        TusUploader uploader = createUploaderAtEnd("/complete", "hello".getBytes(), 5);
+
+        assertEquals(-1, uploader.uploadChunk());
+        uploader.finish();
+
+        mockServer.verify(new HttpRequest().withPath("/files/complete"), VerificationTimes.exactly(0));
+    }
+
+    /**
+     * Verifies, that no request is sent by {@link TusUploader#uploadChunk(int)} if the resumed upload is already
+     * complete.
+     * @throws Exception
+     */
+    @Test
+    public void testNoRequestIfUploadIsCompleteDeprecated() throws Exception {
+        TusUploader uploader = createUploaderAtEnd("/completeDeprecated", "hello".getBytes(), 5);
+
+        assertEquals(-1, uploader.uploadChunk(5));
+        uploader.finish();
+
+        mockServer.verify(new HttpRequest().withPath("/files/completeDeprecated"), VerificationTimes.exactly(0));
+    }
+
+    /**
+     * Verifies, that a request is still sent for uploads whose size is zero or has never been set.
+     * @throws Exception
+     */
+    @Test
+    public void testRequestIfSizeIsZero() throws Exception {
+        mockServer.when(new HttpRequest()
+                .withPath("/files/zero"))
+                .respond(new HttpResponse()
+                        .withStatusCode(204)
+                        .withHeader("Tus-Resumable", TusClient.TUS_VERSION)
+                        .withHeader("Upload-Offset", "0"));
+
+        TusUploader uploader = createUploaderAtEnd("/zero", new byte[0], 0);
+
+        assertEquals(-1, uploader.uploadChunk());
+        uploader.finish();
+
+        mockServer.verify(new HttpRequest().withPath("/files/zero"), VerificationTimes.exactly(1));
+    }
+
+    private TusUploader createUploaderAtEnd(String path, byte[] content, long size) throws IOException {
+        TusUpload upload = new TusUpload();
+        upload.setSize(size);
+        TusInputStream input = new TusInputStream(new ByteArrayInputStream(content));
+
+        return new TusUploader(new TusClient(), upload, new URL(mockServerURL + path), input, content.length);
     }
 }

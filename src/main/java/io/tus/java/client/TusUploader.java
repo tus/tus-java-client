@@ -183,6 +183,10 @@ public class TusUploader {
      *                      to the HTTP request.
      */
     public int uploadChunk() throws IOException, ProtocolException {
+        if (isUploadComplete()) {
+            return -1;
+        }
+
         openConnection();
 
         int bytesToRead = Math.min(getChunkSize(), bytesRemainingForRequest);
@@ -235,6 +239,10 @@ public class TusUploader {
      *                      to the HTTP request.
      */
     @Deprecated public int uploadChunk(int chunkSize) throws IOException, ProtocolException {
+        if (isUploadComplete()) {
+            return -1;
+        }
+
         openConnection();
 
         byte[] buf = new byte[chunkSize];
@@ -253,6 +261,16 @@ public class TusUploader {
         offset += bytesRead;
 
         return bytesRead;
+    }
+
+    /**
+     * Check whether all bytes have been uploaded, in which case no further request must be sent. A size of zero is
+     * also what {@link TusUpload#getSize()} returns if the size has never been set, so it does not count as complete.
+     *
+     * @return Whether the size is known and the offset has reached it.
+     */
+    private boolean isUploadComplete() {
+        return upload.getSize() > 0 && upload.getSize() == offset;
     }
 
     /**
