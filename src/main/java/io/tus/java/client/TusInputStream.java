@@ -1,6 +1,7 @@
 package io.tus.java.client;
 
 import java.io.BufferedInputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 
@@ -39,7 +40,9 @@ class TusInputStream {
      */
     public int read(byte[] buffer, int length) throws IOException {
         int bytesReadNow = stream.read(buffer, 0, length);
-        bytesRead += bytesReadNow;
+        if (bytesReadNow > 0) {
+            bytesRead += bytesReadNow;
+        }
         return bytesReadNow;
     }
 
@@ -47,18 +50,33 @@ class TusInputStream {
      * Seek to the position relative to the start of the stream.
      *
      * @param position Absolute position to seek to
-     * @throws IOException
+     * @throws IOException Thrown if the position cannot be reached, because it is after the end of the stream or
+     *                     before the data which the stream can still provide.
      */
     public void seekTo(long position) throws IOException {
         if (lastMark != -1) {
             stream.reset();
-            stream.skip(position - lastMark);
+            bytesRead = lastMark;
             lastMark = -1;
-        } else {
-            stream.skip(position);
         }
 
-        bytesRead = position;
+        if (position < bytesRead) {
+            throw new IOException("cannot seek back to position " + position + " because the stream is at position "
+                    + bytesRead);
+        }
+
+        // InputStream#skip may skip fewer bytes than requested, or none at all, before the end of the stream.
+        while (bytesRead < position) {
+            long skipped = stream.skip(position - bytesRead);
+            if (skipped <= 0) {
+                if (stream.read() == -1) {
+                    throw new EOFException("cannot seek to position " + position + " because the stream ends at "
+                            + "position " + bytesRead);
+                }
+                skipped = 1;
+            }
+            bytesRead += skipped;
+        }
     }
 
     /**
