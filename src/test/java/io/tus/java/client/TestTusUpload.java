@@ -3,12 +3,15 @@ package io.tus.java.client;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotSame;
+import static org.junit.Assert.assertTrue;
 
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.file.Files;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -49,5 +52,33 @@ public class TestTusUpload {
         byte[] readContent = new byte[content.length()];
         assertEquals(upload.getInputStream().read(readContent), content.length());
         assertEquals(new String(readContent), content);
+    }
+
+    /**
+     * Verifies, that a file which has been replaced by another one of the same size gets a different fingerprint, so
+     * that the upload of the old file is not resumed with the data of the new one.
+     * @throws IOException
+     */
+    @Test
+    public void testFingerprintOfReplacedFile() throws IOException {
+        File file = File.createTempFile("tus-upload-test", ".tmp");
+        try {
+            Files.write(file.toPath(), "hello".getBytes());
+            assertTrue(file.setLastModified(1000000000000L));
+            String fingerprint = fingerprintOf(file);
+            assertEquals(fingerprint, fingerprintOf(file));
+
+            Files.write(file.toPath(), "world".getBytes());
+            assertTrue(file.setLastModified(1000000060000L));
+            assertNotEquals(fingerprint, fingerprintOf(file));
+        } finally {
+            file.delete();
+        }
+    }
+
+    private static String fingerprintOf(File file) throws IOException {
+        TusUpload upload = new TusUpload(file);
+        upload.getInputStream().close();
+        return upload.getFingerprint();
     }
 }

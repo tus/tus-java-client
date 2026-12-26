@@ -31,6 +31,10 @@ public class TusUpload {
     /**
      * Create a new TusUpload object using the supplied file object. The corresponding {@link
      * InputStream}, size and fingerprint will be automatically set.
+     * The fingerprint consists of the file's path, size and modification time, so an upload is not resumed if the
+     * modification time has changed since. Use {@link #setFingerprint(String)} if you can identify the content better,
+     * or if the modification time can change although the content does not, for example because the file is copied
+     * again before each attempt.
      *
      * @param file The file whose content should be later uploaded.
      * @throws FileNotFoundException Thrown if the file cannot be found.
@@ -39,7 +43,7 @@ public class TusUpload {
         size = file.length();
         setInputStream(new FileInputStream(file));
 
-        fingerprint = String.format("%s-%d", file.getAbsolutePath(), size);
+        fingerprint = String.format("%s-%d-%d", file.getAbsolutePath(), size, file.lastModified());
 
         metadata = new HashMap<String, String>();
         metadata.put("filename", file.getName());
