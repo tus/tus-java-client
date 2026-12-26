@@ -7,6 +7,8 @@ import java.net.InetSocketAddress;
 import java.net.MalformedURLException;
 import java.net.Proxy;
 import java.net.Proxy.Type;
+import java.net.ServerSocket;
+import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -19,6 +21,7 @@ import org.mockserver.model.HttpResponse;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -366,6 +369,51 @@ public class TestTusClient extends MockServerProvider {
         TusUploader uploader = client.resumeOrCreateUpload(upload);
 
         assertEquals(uploader.getUploadURL(), new URL(mockServerURL + "/foo"));
+    }
+
+    /**
+     * Verifies, that requests fail after the read timeout if the server accepts the connection but never answers.
+     * @throws Exception
+     */
+    @Test(timeout = 10000)
+    public void testReadTimeout() throws Exception {
+        // Connections are accepted by the operating system, but nothing ever answers.
+        try (ServerSocket silentServer = new ServerSocket(0)) {
+            URL url = new URL("http://localhost:" + silentServer.getLocalPort() + "/files");
+            TusClient client = new TusClient();
+            client.setUploadCreationURL(url);
+            client.setReadTimeout(100);
+            assertEquals(100, client.getReadTimeout());
+
+            TusUpload upload = new TusUpload();
+            upload.setSize(5);
+            upload.setInputStream(new ByteArrayInputStream("hello".getBytes()));
+
+            assertThrows(SocketTimeoutException.class, () -> client.createUpload(upload));
+            assertThrows(SocketTimeoutException.class, () -> client.beginOrResumeUploadFromURL(upload, url));
+
+            TusUploader uploader = new TusUploader(client, upload, url, upload.getTusInputStream(), 0);
+            // Depending on the Java version, waiting for the 100 Continue response already fails the first call.
+            assertThrows(SocketTimeoutException.class, () -> {
+                uploader.uploadChunk();
+                uploader.finish();
+            });
+        }
+    }
+
+    /**
+     * Verifies, that there is no read timeout by default and that one set on the connection itself is kept.
+     * @throws IOException
+     */
+    @Test
+    public void testDefaultReadTimeout() throws IOException {
+        TusClient client = new TusClient();
+        assertEquals(0, client.getReadTimeout());
+
+        HttpURLConnection connection = (HttpURLConnection) mockServerURL.openConnection();
+        connection.setReadTimeout(1234);
+        client.prepareConnection(connection);
+        assertEquals(1234, connection.getReadTimeout());
     }
 
     /**

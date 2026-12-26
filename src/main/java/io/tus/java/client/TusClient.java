@@ -26,6 +26,7 @@ public class TusClient {
     private TusURLStore urlStore;
     private Map<String, String> headers;
     private int connectTimeout = 5000;
+    private int readTimeout;
 
     /**
      * Create a new tus client.
@@ -178,6 +179,31 @@ public class TusClient {
      */
     public int getConnectTimeout() {
         return connectTimeout;
+    }
+
+    /**
+     * Sets how long to wait for data from the server, for example for the response after the last byte of a request has
+     * been sent. If the time is exceeded, a {@link java.net.SocketTimeoutException} is thrown.
+     * The default is 0, which means that the client waits forever if the server never answers. Setting a timeout is
+     * recommended, but it must be longer than the server needs to process a request, including the work which it does
+     * once an upload is complete. Two minutes are a good start.
+     * This timeout does not apply while data is being sent.
+     *
+     * @param timeout in milliseconds, or 0 for no timeout
+     */
+    public void setReadTimeout(int timeout) {
+        readTimeout = timeout;
+    }
+
+    /**
+     * Returns the read timeout.
+     *
+     * @see #setReadTimeout(int)
+     *
+     * @return Timeout in milliseconds, or 0 for no timeout.
+     */
+    public int getReadTimeout() {
+        return readTimeout;
     }
 
     /**
@@ -371,6 +397,10 @@ public class TusClient {
         connection.setInstanceFollowRedirects(Boolean.getBoolean("http.strictPostRedirect"));
 
         connection.setConnectTimeout(connectTimeout);
+        // Without a timeout, keep the one which a subclass may have set on the connection.
+        if (readTimeout != 0) {
+            connection.setReadTimeout(readTimeout);
+        }
         connection.addRequestProperty("Tus-Resumable", TUS_VERSION);
 
         if (headers != null) {
