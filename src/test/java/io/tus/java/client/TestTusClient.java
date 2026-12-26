@@ -1,7 +1,10 @@
 package io.tus.java.client;
 
 import java.io.ByteArrayInputStream;
+import java.io.File;
 import java.io.IOException;
+import java.io.PipedInputStream;
+import java.io.PipedOutputStream;
 import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
 import java.net.MalformedURLException;
@@ -17,9 +20,11 @@ import java.util.Map;
 import org.junit.Test;
 import org.mockserver.model.HttpRequest;
 import org.mockserver.model.HttpResponse;
+import org.mockserver.verify.VerificationTimes;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
@@ -450,6 +455,110 @@ public class TestTusClient extends MockServerProvider {
         } catch (ProtocolException e) {
             assertTrue(e.getMessage().contains("upload length (10)"));
             assertFalse(e.shouldRetry());
+        }
+    }
+
+    /**
+     * Verifies, that an empty file does not complete an upload for which the server expects more data.
+     * @throws Exception
+     */
+    @Test
+    public void testResumeWithEmptyFile() throws Exception {
+        for (long offset : new long[] {0, 3}) {
+            String path = "/files/notEmpty" + offset;
+            mockServer.when(new HttpRequest()
+                    .withMethod("HEAD")
+                    .withPath(path))
+                    .respond(new HttpResponse()
+                            .withStatusCode(204)
+                            .withHeader("Tus-Resumable", TusClient.TUS_VERSION)
+                            .withHeader("Upload-Offset", Long.toString(offset))
+                            .withHeader("Upload-Length", "10"));
+
+            File file = File.createTempFile("tus-empty", null);
+            TusUpload upload = new TusUpload(file);
+            TusURLStore store = new TusURLMemoryStore();
+            store.set(upload.getFingerprint(), new URL(mockServerURL, path));
+            TusClient client = new TusClient();
+            client.enableResuming(store);
+            client.enableRemoveFingerprintOnSuccess();
+            try {
+                TusUploader uploader;
+                try {
+                    uploader = client.resumeUpload(upload);
+                } catch (InputTooShortException e) {
+                    // It depends on the platform whether a file can be skipped beyond its end.
+                    assertEquals(3, offset);
+                    continue;
+                }
+                InputTooShortException e = assertThrows(InputTooShortException.class, uploader::uploadChunk);
+                assertEquals("input ended after " + offset + " of 10 bytes", e.getMessage());
+                // No request without data was sent, and the upload is not considered finished.
+                uploader.finish();
+                mockServer.verify(new HttpRequest().withPath(path), VerificationTimes.once());
+                assertNotNull(store.get(upload.getFingerprint()));
+            } finally {
+                upload.getInputStream().close();
+                file.delete();
+            }
+        }
+    }
+
+    /**
+     * Verifies, that no request is sent for a complete upload if its size has never been set.
+     * @throws Exception
+     */
+    @Test
+    public void testResumeCompleteUploadWithoutSize() throws Exception {
+        mockServer.when(new HttpRequest()
+                .withMethod("HEAD")
+                .withPath("/files/complete"))
+                .respond(new HttpResponse()
+                        .withStatusCode(204)
+                        .withHeader("Tus-Resumable", TusClient.TUS_VERSION)
+                        .withHeader("Upload-Offset", "3")
+                        .withHeader("Upload-Length", "3"));
+
+        TusUpload upload = new TusUpload();
+        upload.setInputStream(new ByteArrayInputStream(new byte[3]));
+        URL uploadURL = new URL(mockServerURL.toString() + "/complete");
+        TusUploader uploader = new TusClient().beginOrResumeUploadFromURL(upload, uploadURL);
+        assertEquals(-1, uploader.uploadChunk());
+        uploader.finish();
+        mockServer.verify(new HttpRequest().withMethod("HEAD").withPath("/files/complete"), VerificationTimes.once());
+        mockServer.verify(new HttpRequest().withPath("/files/complete"), VerificationTimes.once());
+
+        // If the input has more data, the server must get the chance to reject it.
+        upload.setInputStream(new ByteArrayInputStream(new byte[4]));
+        mockServer.when(new HttpRequest()
+                .withPath("/files/complete"))
+                .respond(new HttpResponse().withStatusCode(413));
+        TusUploader longerUploader = new TusClient().beginOrResumeUploadFromURL(upload, uploadURL);
+        assertEquals(1, longerUploader.uploadChunk());
+        ProtocolException e = assertThrows(ProtocolException.class, longerUploader::finish);
+        assertTrue(e.getMessage().contains("413"));
+    }
+
+    /**
+     * Verifies, that resuming does not wait for the input if its size has never been set.
+     * @throws Exception
+     */
+    @Test(timeout = 10000)
+    public void testResumeDoesNotWaitForInput() throws Exception {
+        mockServer.when(new HttpRequest()
+                .withMethod("HEAD")
+                .withPath("/files/pipe"))
+                .respond(new HttpResponse()
+                        .withStatusCode(204)
+                        .withHeader("Tus-Resumable", TusClient.TUS_VERSION)
+                        .withHeader("Upload-Offset", "0")
+                        .withHeader("Upload-Length", "10"));
+
+        try (PipedOutputStream output = new PipedOutputStream()) {
+            TusUpload upload = new TusUpload();
+            upload.setInputStream(new PipedInputStream(output));
+            assertEquals(0, new TusClient().beginOrResumeUploadFromURL(upload,
+                    new URL(mockServerURL.toString() + "/pipe")).getOffset());
         }
     }
 
