@@ -264,13 +264,15 @@ public class TusUploader {
     }
 
     /**
-     * Check whether all bytes have been uploaded, in which case no further request must be sent. A size of zero is
-     * also what {@link TusUpload#getSize()} returns if the size has never been set, so it does not count as complete.
+     * Check whether all bytes have been uploaded, in which case no further request must be sent. An empty upload is
+     * complete as soon as it has been created. However, a size of zero is also what {@link TusUpload#getSize()} returns
+     * if the size has never been set, so the input must be empty as well.
      *
-     * @return Whether the size is known and the offset has reached it.
+     * @return Whether the offset has reached the size.
+     * @throws IOException Thrown if an exception occurs while reading from the source.
      */
-    private boolean isUploadComplete() {
-        return upload.getSize() > 0 && upload.getSize() == offset;
+    private boolean isUploadComplete() throws IOException {
+        return upload.getSize() == offset && (offset > 0 || input.isAtEnd());
     }
 
     /**

@@ -91,6 +91,20 @@ class TusInputStream {
     }
 
     /**
+     * Check whether the stream has no more data, without changing the position. This blocks until data is available or
+     * the end is reached, and replaces a previous mark.
+     *
+     * @return Whether the end of the stream has been reached
+     * @throws IOException
+     */
+    public boolean isAtEnd() throws IOException {
+        mark(1);
+        boolean atEnd = stream.read() == -1;
+        stream.reset();
+        return atEnd;
+    }
+
+    /**
      * Close the underlying instance of InputStream.
      *
      * @throws IOException

@@ -463,24 +463,47 @@ public class TestTusUploader extends MockServerProvider {
     }
 
     /**
-     * Verifies, that a request is still sent for uploads whose size is zero or has never been set.
+     * Verifies, that no request is sent for an empty upload, because it is already complete after its creation.
      * @throws Exception
      */
     @Test
-    public void testRequestIfSizeIsZero() throws Exception {
+    public void testNoRequestIfUploadIsEmpty() throws Exception {
+        TusUploader uploader = createUploaderAtEnd("/empty", new byte[0], 0);
+
+        assertEquals(-1, uploader.uploadChunk());
+        assertEquals(-1, uploader.uploadChunk(5));
+        uploader.finish();
+
+        mockServer.verify(new HttpRequest().withPath("/files/empty"), VerificationTimes.exactly(0));
+    }
+
+    /**
+     * Verifies, that the data is still sent if the size is zero although the input is not empty. This is the case if
+     * the size has never been set.
+     * @throws Exception
+     */
+    @Test
+    public void testRequestIfSizeIsZeroButInputIsNot() throws Exception {
+        byte[] content = "hello".getBytes();
+
         mockServer.when(new HttpRequest()
-                .withPath("/files/zero"))
+                .withPath("/files/unknownSize")
+                .withHeader("Upload-Offset", "0")
+                .withBody(content))
                 .respond(new HttpResponse()
                         .withStatusCode(204)
                         .withHeader("Tus-Resumable", TusClient.TUS_VERSION)
-                        .withHeader("Upload-Offset", "0"));
+                        .withHeader("Upload-Offset", "5"));
 
-        TusUploader uploader = createUploaderAtEnd("/zero", new byte[0], 0);
+        TusInputStream input = new TusInputStream(new ByteArrayInputStream(content));
+        URL uploadUrl = new URL(mockServerURL + "/unknownSize");
+        TusUploader uploader = new TusUploader(new TusClient(), new TusUpload(), uploadUrl, input, 0);
 
+        assertEquals(5, uploader.uploadChunk());
         assertEquals(-1, uploader.uploadChunk());
         uploader.finish();
 
-        mockServer.verify(new HttpRequest().withPath("/files/zero"), VerificationTimes.exactly(1));
+        mockServer.verify(new HttpRequest().withPath("/files/unknownSize"), VerificationTimes.exactly(1));
     }
 
     private TusUploader createUploaderAtEnd(String path, byte[] content, long size) throws IOException {
