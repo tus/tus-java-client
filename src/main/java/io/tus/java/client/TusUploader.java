@@ -30,6 +30,7 @@ public class TusUploader {
     private byte[] buffer;
     private int requestPayloadSize = 10 * 1024 * 1024;
     private int bytesRemainingForRequest;
+    private long serverLength = -1;
 
     private HttpURLConnection connection;
     private OutputStream output;
@@ -56,6 +57,15 @@ public class TusUploader {
         input.seekTo(offset);
 
         setChunkSize(2 * 1024 * 1024);
+    }
+
+    /**
+     * Set the length which the server expects, because the upload's size may be unknown when an upload is resumed.
+     *
+     * @param serverLength Length of the upload on the server, or -1 if it is unknown.
+     */
+    void setServerLength(long serverLength) {
+        this.serverLength = serverLength;
     }
 
     private void openConnection() throws IOException, ProtocolException {
@@ -268,15 +278,17 @@ public class TusUploader {
     }
 
     /**
-     * Fail if the input has ended before the upload's size has been reached, for example because the file got shorter.
+     * Fail if the input has ended before the upload's size or the length on the server has been reached, for example
+     * because the file got shorter.
      * The current request is finished first, so that the server keeps the data and does not wait for more.
      *
      * @throws InputTooShortException Thrown if the input is shorter than the upload's size.
      */
     private void failIfInputEndedEarly() throws InputTooShortException {
-        if (offset < upload.getSize()) {
+        long expected = Math.max(upload.getSize(), serverLength);
+        if (offset < expected) {
             InputTooShortException inputTooShort = new InputTooShortException("input ended after " + offset + " of "
-                    + upload.getSize() + " bytes");
+                    + expected + " bytes");
             try {
                 finishConnection();
             } catch (IOException | ProtocolException e) {
@@ -293,10 +305,19 @@ public class TusUploader {
      * if the size has never been set, so the input must be empty as well.
      *
      * @return Whether the offset has reached the size.
-     * @throws IOException Thrown if an exception occurs while reading from the source.
+     * @throws IOException Thrown if an exception occurs while reading from the source, or if it has ended although the
+     *                     server expects more data.
      */
     private boolean isUploadComplete() throws IOException {
-        return upload.getSize() == offset && (offset > 0 || input.isAtEnd());
+        if (upload.getSize() > 0) {
+            return upload.getSize() == offset;
+        }
+        // Only the input tells whether there is more data. It can not be checked while a request needs its mark.
+        if (connection != null || !input.isAtEnd()) {
+            return false;
+        }
+        failIfInputEndedEarly();
+        return true;
     }
 
     /**
@@ -363,7 +384,8 @@ public class TusUploader {
      */
     public void finish(boolean closeInputStream) throws ProtocolException, IOException {
         finishConnection();
-        if (upload.getSize() == offset) {
+        // If the size has never been set, it is zero and the server may expect more.
+        if (upload.getSize() == offset && offset >= serverLength) {
             client.uploadFinished(upload);
         }
 
