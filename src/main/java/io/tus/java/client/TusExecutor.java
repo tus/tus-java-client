@@ -97,7 +97,10 @@ public abstract class TusExecutor {
                     // is thrown.
                     throw e;
                 }
-            }  catch (IOException e) {
+            } catch (InputTooShortException e) {
+                // Another attempt cannot provide the missing data.
+                throw e;
+            } catch (IOException e) {
                 if (attempt >= delays.length) {
                     // We exceeds the number of maximum retries. In this case the latest exception
                     // is thrown.

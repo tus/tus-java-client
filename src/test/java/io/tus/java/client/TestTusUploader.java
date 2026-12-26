@@ -1,6 +1,8 @@
 package io.tus.java.client;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -8,9 +10,12 @@ import static org.mockito.Mockito.times;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
+import java.io.EOFException;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.io.RandomAccessFile;
 import java.net.InetSocketAddress;
 import java.net.MalformedURLException;
 import java.net.Proxy;
@@ -18,6 +23,7 @@ import java.net.Proxy.Type;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URL;
+import java.nio.file.Files;
 import java.util.Arrays;
 
 import org.junit.Assume;
@@ -504,6 +510,124 @@ public class TestTusUploader extends MockServerProvider {
         uploader.finish();
 
         mockServer.verify(new HttpRequest().withPath("/files/unknownSize"), VerificationTimes.exactly(1));
+    }
+
+    /**
+     * Verifies, that an upload fails if the file gets shorter during the upload, and that the sent data is kept.
+     * @throws Exception
+     */
+    @Test
+    public void testFileGetsShorter() throws Exception {
+        byte[] content = new byte[30000];
+        mockOffset("/shorter", 20000);
+
+        File file = File.createTempFile("tus-java-client", null);
+        try {
+            Files.write(file.toPath(), content);
+            TusClient client = mock(TusClient.class);
+            TusUpload upload = new TusUpload(file);
+            URL uploadUrl = new URL(mockServerURL + "/shorter");
+            TusUploader uploader = new TusUploader(client, upload, uploadUrl, upload.getTusInputStream(), 0);
+            uploader.setChunkSize(10000);
+
+            assertEquals(10000, uploader.uploadChunk());
+            try (RandomAccessFile writer = new RandomAccessFile(file, "rw")) {
+                writer.setLength(20000);
+            }
+            assertEquals(10000, uploader.uploadChunk());
+            EOFException e = assertThrows(EOFException.class, uploader::uploadChunk);
+            assertTrue(e.getMessage().contains("20000 of 30000"));
+
+            mockServer.verify(new HttpRequest()
+                    .withPath("/files/shorter")
+                    .withBody(Arrays.copyOf(content, 20000)), VerificationTimes.exactly(1));
+
+            uploader.finish();
+            verify(client, times(0)).uploadFinished(upload);
+        } finally {
+            file.delete();
+        }
+    }
+
+    /**
+     * Verifies, that {@link TusExecutor} does not retry if the input ends before the upload's size.
+     * @throws Exception
+     */
+    @Test
+    public void testInputEndsEarlyIsNotRetried() throws Exception {
+        mockOffset("/shorterExecutor", 5);
+        assertNull(attemptWithShortInput("/shorterExecutor").getCause());
+    }
+
+    /**
+     * Verifies, that {@link TusExecutor} does not retry either if the server fails to answer the last request.
+     * @throws Exception
+     */
+    @Test
+    public void testInputEndsEarlyAndServerFails() throws Exception {
+        mockServer.when(new HttpRequest().withPath("/files/shorterFailing"))
+                .respond(new HttpResponse().withStatusCode(500));
+        assertTrue(attemptWithShortInput("/shorterFailing").getCause() instanceof ProtocolException);
+    }
+
+    private EOFException attemptWithShortInput(String path) {
+        int[] attempts = {0};
+        TusExecutor executor = new TusExecutor() {
+            @Override
+            protected void makeAttempt() throws ProtocolException, IOException {
+                attempts[0]++;
+                TusUpload upload = new TusUpload();
+                upload.setSize(6);
+                TusInputStream input = new TusInputStream(new ByteArrayInputStream("hello".getBytes()));
+                TusUploader uploader = new TusUploader(new TusClient(), upload, new URL(mockServerURL + path), input, 0);
+                assertEquals(5, uploader.uploadChunk());
+                uploader.uploadChunk();
+            }
+        };
+        executor.setDelays(new int[]{1, 1});
+
+        EOFException e = assertThrows(EOFException.class, executor::makeAttempts);
+        assertEquals(1, attempts[0]);
+        return e;
+    }
+
+    /**
+     * Verifies, that {@link TusUploader#uploadChunk(int)} fails if the input ends before the upload's size.
+     * @throws Exception
+     */
+    @Test
+    public void testInputEndsEarlyDeprecated() throws Exception {
+        mockOffset("/shorterDeprecated", 5);
+        TusUploader uploader = createUploaderAtEnd("/shorterDeprecated", "hello".getBytes(), 6);
+
+        assertThrows(EOFException.class, () -> uploader.uploadChunk(5));
+    }
+
+    /**
+     * Verifies, that an upload can still be paused using {@link TusUploader#finish()} before all data has been sent.
+     * @throws Exception
+     */
+    @Test
+    public void testFinishBeforeEnd() throws Exception {
+        mockOffset("/pause", 3);
+        TusUpload upload = new TusUpload();
+        upload.setSize(5);
+        TusInputStream input = new TusInputStream(new ByteArrayInputStream("hello".getBytes()));
+        TusUploader uploader = new TusUploader(new TusClient(), upload, new URL(mockServerURL + "/pause"), input, 0);
+        uploader.setChunkSize(3);
+
+        assertEquals(3, uploader.uploadChunk());
+        uploader.finish();
+        assertEquals(3, uploader.getOffset());
+    }
+
+    private void mockOffset(String path, long offset) {
+        mockServer.when(new HttpRequest()
+                .withPath("/files" + path))
+                .respond(new HttpResponse()
+                        .withStatusCode(204)
+                        .withHeader("Tus-Resumable", TusClient.TUS_VERSION)
+                        .withHeader("Upload-Offset", Long.toString(offset)));
     }
 
     private TusUploader createUploaderAtEnd(String path, byte[] content, long size) throws IOException {

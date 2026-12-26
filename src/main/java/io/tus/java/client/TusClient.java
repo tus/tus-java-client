@@ -313,6 +313,14 @@ public class TusClient {
         }
         long offset = Long.parseLong(offsetStr);
 
+        // If the source is shorter than what the server expects, the upload can never be completed. A size of zero may
+        // also mean that the size has never been set.
+        long length = TusUploader.getHeaderFieldLong(connection, "Upload-Length");
+        if (upload.getSize() > 0 && length > upload.getSize()) {
+            throw new ProtocolException("upload length (" + length + ") in response for resuming upload is larger "
+                    + "than the size (" + upload.getSize() + ")", connection);
+        }
+
         return createUploader(upload, uploadURL, offset);
     }
 

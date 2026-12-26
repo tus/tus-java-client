@@ -369,6 +369,43 @@ public class TestTusClient extends MockServerProvider {
     }
 
     /**
+     * Verifies, that an upload is not resumed if the server expects more data than the upload's size.
+     * @throws Exception
+     */
+    @Test
+    public void testResumeWithSmallerSize() throws Exception {
+        mockServer.when(new HttpRequest()
+                .withMethod("HEAD")
+                .withPath("/files/smaller"))
+                .respond(new HttpResponse()
+                        .withStatusCode(204)
+                        .withHeader("Tus-Resumable", TusClient.TUS_VERSION)
+                        .withHeader("Upload-Offset", "3")
+                        .withHeader("Upload-Length", "10"));
+
+        TusClient client = new TusClient();
+        URL uploadURL = new URL(mockServerURL.toString() + "/smaller");
+
+        TusUpload upload = new TusUpload();
+        upload.setInputStream(new ByteArrayInputStream(new byte[3]));
+
+        // The size has never been set.
+        assertEquals(3, client.beginOrResumeUploadFromURL(upload, uploadURL).getOffset());
+
+        upload.setSize(10);
+        assertEquals(3, client.beginOrResumeUploadFromURL(upload, uploadURL).getOffset());
+
+        upload.setSize(3);
+        try {
+            client.beginOrResumeUploadFromURL(upload, uploadURL);
+            fail();
+        } catch (ProtocolException e) {
+            assertTrue(e.getMessage().contains("upload length (10)"));
+            assertFalse(e.shouldRetry());
+        }
+    }
+
+    /**
      * Tests if {@link TusClient#beginOrResumeUploadFromURL(TusUpload, URL)} works.
      * @throws IOException
      * @throws ProtocolException

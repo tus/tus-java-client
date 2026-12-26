@@ -1,7 +1,6 @@
 package io.tus.java.client;
 
 import java.io.BufferedInputStream;
-import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 
@@ -70,8 +69,8 @@ class TusInputStream {
             long skipped = stream.skip(position - bytesRead);
             if (skipped <= 0) {
                 if (stream.read() == -1) {
-                    throw new EOFException("cannot seek to position " + position + " because the stream ends at "
-                            + "position " + bytesRead);
+                    throw new InputTooShortException("cannot seek to position " + position
+                            + " because the stream ends at position " + bytesRead);
                 }
                 skipped = 1;
             }
