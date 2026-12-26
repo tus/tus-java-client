@@ -180,7 +180,8 @@ public class TusUploader {
      *
      * @return Number of bytes read and written.
      * @throws IOException  Thrown if an exception occurs while reading from the source or writing
-     *                      to the HTTP request.
+     *                      to the HTTP request, or if the source ends before the size of the upload
+     *                      is reached.
      */
     public int uploadChunk() throws IOException, ProtocolException {
         if (isUploadComplete()) {
@@ -194,6 +195,7 @@ public class TusUploader {
         int bytesRead = input.read(buffer, bytesToRead);
         if (bytesRead == -1) {
             // No bytes were read since the input stream is empty
+            failIfInputEndedEarly();
             return -1;
         }
 
@@ -236,7 +238,8 @@ public class TusUploader {
      *                  internet connections this may take a long time.
      * @return Number of bytes read and written.
      * @throws IOException  Thrown if an exception occurs while reading from the source or writing
-     *                      to the HTTP request.
+     *                      to the HTTP request, or if the source ends before the size of the upload
+     *                      is reached.
      */
     @Deprecated public int uploadChunk(int chunkSize) throws IOException, ProtocolException {
         if (isUploadComplete()) {
@@ -249,6 +252,7 @@ public class TusUploader {
         int bytesRead = input.read(buf, chunkSize);
         if (bytesRead == -1) {
             // No bytes were read since the input stream is empty
+            failIfInputEndedEarly();
             return -1;
         }
 
@@ -261,6 +265,26 @@ public class TusUploader {
         offset += bytesRead;
 
         return bytesRead;
+    }
+
+    /**
+     * Fail if the input has ended before the upload's size has been reached, for example because the file got shorter.
+     * The current request is finished first, so that the server keeps the data and does not wait for more.
+     *
+     * @throws InputTooShortException Thrown if the input is shorter than the upload's size.
+     */
+    private void failIfInputEndedEarly() throws InputTooShortException {
+        if (offset < upload.getSize()) {
+            InputTooShortException inputTooShort = new InputTooShortException("input ended after " + offset + " of "
+                    + upload.getSize() + " bytes");
+            try {
+                finishConnection();
+            } catch (IOException | ProtocolException e) {
+                // Do not let this hide the actual problem, because it could be retried.
+                inputTooShort.initCause(e);
+            }
+            throw inputTooShort;
+        }
     }
 
     /**
@@ -382,7 +406,7 @@ public class TusUploader {
         }
     }
 
-    private long getHeaderFieldLong(URLConnection connection, String field) {
+    static long getHeaderFieldLong(URLConnection connection, String field) {
         String value = connection.getHeaderField(field);
         if (value == null) {
             return -1;
