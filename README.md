@@ -83,7 +83,7 @@ The JARs can be downloaded manually from our [Maven Central Repo](https://centra
 **Gradle:**
 
 ```groovy
-implementation 'io.tus.java.client:tus-java-client:0.5.3'
+implementation 'io.tus.java.client:tus-java-client:0.6.0'
 ```
 
 **Maven:**
@@ -92,7 +92,7 @@ implementation 'io.tus.java.client:tus-java-client:0.5.3'
 <dependency>
   <groupId>io.tus.java.client</groupId>
   <artifactId>tus-java-client</artifactId>
-  <version>0.5.3</version>
+  <version>0.6.0</version>
 </dependency>
 ```
 
