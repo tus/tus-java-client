@@ -354,8 +354,9 @@ public class TusClient {
 
     /**
      * Try to resume an upload using {@link #resumeUpload(TusUpload)}. If the method call throws
-     * an {@link ResumingNotEnabledException} or {@link FingerprintNotFoundException}, a new upload
-     * will be created using {@link #createUpload(TusUpload)}.
+     * an {@link ResumingNotEnabledException} or {@link FingerprintNotFoundException}, or if the server
+     * responds that the upload does not exist anymore (404 or 410), a new upload will be created using
+     * {@link #createUpload(TusUpload)}.
      *
      * @param upload The file for which an upload will be resumed
      * @throws ProtocolException Thrown if the remote server sent an unexpected response, e.g.
@@ -371,11 +372,14 @@ public class TusClient {
         } catch (ResumingNotEnabledException e) {
             return createUpload(upload);
         } catch (ProtocolException e) {
-            // If the attempt to resume returned a 404 Not Found, we immediately try to create a new
-            // one since TusExectuor would not retry this operation.
+            // If the attempt to resume returned a 404 Not Found or 410 Gone, we immediately try to create
+            // a new one since TusExectuor would not retry this operation.
             HttpURLConnection connection = e.getCausingConnection();
-            if (connection != null && connection.getResponseCode() == 404) {
-                return createUpload(upload);
+            if (connection != null) {
+                int responseCode = connection.getResponseCode();
+                if (responseCode == 404 || responseCode == 410) {
+                    return createUpload(upload);
+                }
             }
 
             throw e;
