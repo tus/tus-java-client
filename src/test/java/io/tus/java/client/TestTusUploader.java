@@ -1,6 +1,7 @@
 package io.tus.java.client;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
@@ -28,6 +29,7 @@ import java.util.Arrays;
 
 import org.junit.Assume;
 import org.junit.Test;
+import org.mockserver.matchers.Times;
 import org.mockserver.model.HttpRequest;
 import org.mockserver.model.HttpResponse;
 import org.mockserver.socket.PortFactory;
@@ -399,6 +401,7 @@ public class TestTusUploader extends MockServerProvider {
             uploader.finish();
         } catch (ProtocolException e) {
             assertTrue(e.getMessage().contains("different Upload-Offset value (44) than expected (11)"));
+            assertFalse(e.shouldRetry());
             exceptionThrown = true;
         } finally {
             assertTrue(exceptionThrown);
@@ -619,6 +622,175 @@ public class TestTusUploader extends MockServerProvider {
         assertEquals(3, uploader.uploadChunk());
         uploader.finish();
         assertEquals(3, uploader.getOffset());
+    }
+
+    /**
+     * Verifies, that {@link TusExecutor} asks for the offset again after a 409 Conflict and continues from there. The
+     * file can only be read again from the start of the last request.
+     * @throws Exception
+     */
+    @Test
+    public void testConflictIsRetried() throws Exception {
+        mockHead("/conflict", 3);
+        mockPatch("/conflict", 3, "lo wo", new HttpResponse().withStatusCode(409));
+        mockHead("/conflict", 5);
+        mockPatch("/conflict", 5, " worl", offsetResponse(10));
+        mockPatch("/conflict", 10, "d", offsetResponse(11));
+
+        assertEquals(2, attemptWithFile("/conflict"));
+        mockServer.verify(new HttpRequest().withPath("/files/conflict"), VerificationTimes.exactly(5));
+    }
+
+    /**
+     * Verifies, that the attempts are limited if every request is answered with 409 Conflict, for example because
+     * another program is uploading.
+     * @throws Exception
+     */
+    @Test
+    public void testConflictIsNotRetriedForever() throws Exception {
+        for (int i = 0; i < 3; i++) {
+            mockHead("/conflicts", 3 + i);
+            mockPatch("/conflicts", 3 + i, "hello world".substring(3 + i, 8 + i),
+                    new HttpResponse().withStatusCode(409));
+        }
+
+        ProtocolException e = assertThrows(ProtocolException.class, () -> attemptWithFile("/conflicts"));
+        assertTrue(e.getMessage().contains("409"));
+        mockServer.verify(new HttpRequest().withPath("/files/conflicts"), VerificationTimes.exactly(6));
+    }
+
+    /**
+     * Verifies, that no data is sent if the offset on the server is before the data which the input can still provide.
+     * @throws Exception
+     */
+    @Test
+    public void testConflictBeforeInput() throws Exception {
+        mockHead("/conflictBefore", 3);
+        mockPatch("/conflictBefore", 3, "lo wo", new HttpResponse().withStatusCode(409));
+        mockHead("/conflictBefore", 2);
+        mockHead("/conflictBefore", 2);
+
+        IOException e = assertThrows(IOException.class, () -> attemptWithFile("/conflictBefore"));
+        assertTrue(e.getMessage().contains("cannot seek back"));
+        mockServer.verify(new HttpRequest().withPath("/files/conflictBefore"), VerificationTimes.exactly(4));
+    }
+
+    /**
+     * Verifies, that {@link TusExecutor} sends the rest again if the server has accepted only a part of a request.
+     * This happens in the first request and in the last one, whose response is only read by
+     * {@link TusUploader#finish()}.
+     * @throws Exception
+     */
+    @Test
+    public void testPartlyAcceptedRequestIsRetried() throws Exception {
+        mockHead("/partly", 0);
+        mockPatch("/partly", 0, "hello", offsetResponse(2));
+        mockHead("/partly", 2);
+        mockPatch("/partly", 2, "llo w", offsetResponse(7));
+        mockPatch("/partly", 7, "orld", offsetResponse(9));
+        mockHead("/partly", 9);
+        mockPatch("/partly", 9, "ld", offsetResponse(11));
+
+        assertEquals(3, attemptWithFile("/partly"));
+        mockServer.verify(new HttpRequest().withPath("/files/partly"), VerificationTimes.exactly(7));
+    }
+
+    /**
+     * Verifies, that the attempts are limited if the server never accepts any data.
+     * @throws Exception
+     */
+    @Test
+    public void testPartlyAcceptedRequestIsNotRetriedForever() throws Exception {
+        for (int i = 0; i < 3; i++) {
+            mockHead("/nothing", 0);
+            mockPatch("/nothing", 0, "hello", offsetResponse(0));
+        }
+
+        ProtocolException e = assertThrows(ProtocolException.class, () -> attemptWithFile("/nothing"));
+        assertTrue(e.getMessage().contains("different Upload-Offset value (0) than expected (5)"));
+        mockServer.verify(new HttpRequest().withPath("/files/nothing"), VerificationTimes.exactly(6));
+    }
+
+    /**
+     * Verifies, that there is no retry if the server names an offset before the data of the request.
+     * @throws Exception
+     */
+    @Test
+    public void testOffsetBeforeRequestIsNotRetried() throws Exception {
+        mockHead("/before", 3);
+        mockPatch("/before", 3, "lo wo", offsetResponse(2));
+
+        ProtocolException e = assertThrows(ProtocolException.class, () -> attemptWithFile("/before"));
+        assertTrue(e.getMessage().contains("different Upload-Offset value (2) than expected (8)"));
+        assertFalse(e.shouldRetry());
+        mockServer.verify(new HttpRequest().withPath("/files/before"), VerificationTimes.exactly(2));
+    }
+
+    /**
+     * Verifies, that a 409 Conflict is only retried if it is the answer to uploaded data.
+     * @throws Exception
+     */
+    @Test
+    public void testOtherConflictIsNotRetried() throws Exception {
+        mockServer.when(new HttpRequest().withMethod("HEAD").withPath("/files/otherConflict"))
+                .respond(new HttpResponse().withStatusCode(409));
+
+        ProtocolException e = assertThrows(ProtocolException.class, () -> attemptWithFile("/otherConflict"));
+        assertFalse(e.shouldRetry());
+        mockServer.verify(new HttpRequest().withPath("/files/otherConflict"), VerificationTimes.exactly(1));
+    }
+
+    // Uploads a file, which contains "hello world", in requests of five bytes and with at most three attempts.
+    private int attemptWithFile(String path) throws Exception {
+        File file = File.createTempFile("tus-java-client", null);
+        try {
+            Files.write(file.toPath(), "hello world".getBytes());
+            TusUpload upload = new TusUpload(file);
+            int[] attempts = {0};
+            TusExecutor executor = new TusExecutor() {
+                @Override
+                protected void makeAttempt() throws ProtocolException, IOException {
+                    attempts[0]++;
+                    TusUploader uploader = new TusClient().beginOrResumeUploadFromURL(upload,
+                            new URL(mockServerURL + path));
+                    uploader.setRequestPayloadSize(5);
+                    int uploaded;
+                    do {
+                        uploaded = uploader.uploadChunk();
+                    } while (uploaded > -1);
+                    uploader.finish();
+                }
+            };
+            executor.setDelays(new int[]{1, 1});
+            try {
+                assertTrue(executor.makeAttempts());
+            } finally {
+                upload.getInputStream().close();
+            }
+            return attempts[0];
+        } finally {
+            file.delete();
+        }
+    }
+
+    private void mockHead(String path, long offset) {
+        mockServer.when(new HttpRequest().withMethod("HEAD").withPath("/files" + path), Times.once())
+                .respond(offsetResponse(offset));
+    }
+
+    private void mockPatch(String path, long offset, String body, HttpResponse response) {
+        mockServer.when(new HttpRequest()
+                .withPath("/files" + path)
+                .withHeader("Upload-Offset", Long.toString(offset))
+                .withBody(body.getBytes()), Times.once())
+                .respond(response);
+    }
+
+    private HttpResponse offsetResponse(long offset) {
+        return new HttpResponse()
+                .withStatusCode(204)
+                .withHeader("Tus-Resumable", TusClient.TUS_VERSION)
+                .withHeader("Upload-Offset", Long.toString(offset));
     }
 
     private void mockOffset(String path, long offset) {
