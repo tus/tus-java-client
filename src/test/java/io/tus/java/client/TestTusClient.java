@@ -343,12 +343,26 @@ public class TestTusClient extends MockServerProvider {
      */
     @Test
     public void testResumeOrCreateUploadNotFound() throws IOException, ProtocolException {
+        testResumeOrCreateRemovedUpload(404);
+    }
+
+    /**
+     * Checks if a new upload is also started if the server answers that the old one is gone.
+     * @throws IOException
+     * @throws ProtocolException
+     */
+    @Test
+    public void testResumeOrCreateUploadGone() throws IOException, ProtocolException {
+        testResumeOrCreateRemovedUpload(410);
+    }
+
+    private void testResumeOrCreateRemovedUpload(int statusCode) throws IOException, ProtocolException {
         mockServer.when(new HttpRequest()
                 .withMethod("HEAD")
                 .withPath("/files/not_found")
                 .withHeader("Tus-Resumable", TusClient.TUS_VERSION))
                 .respond(new HttpResponse()
-                        .withStatusCode(404));
+                        .withStatusCode(statusCode));
 
         mockServer.when(new HttpRequest()
                 .withMethod("POST")
