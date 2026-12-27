@@ -9,6 +9,7 @@ import java.net.HttpURLConnection;
  */
 public class ProtocolException extends Exception {
     private HttpURLConnection connection;
+    private boolean retryable;
 
     /**
      * Instantiates a new Object of type {@link ProtocolException}.
@@ -29,6 +30,17 @@ public class ProtocolException extends Exception {
     }
 
     /**
+     * Instantiates a new Object of type {@link ProtocolException}, which may be retried regardless of the status code.
+     * @param message Message to be thrown with the exception.
+     * @param connection {@link HttpURLConnection}, where the error occurred.
+     * @param retryable Whether there should be a retry attempt even if the status code does not suggest so.
+     */
+    ProtocolException(String message, HttpURLConnection connection, boolean retryable) {
+        this(message, connection);
+        this.retryable = retryable;
+    }
+
+    /**
      * Returns the {@link HttpURLConnection} instances, which caused the error.
      * @return {@link HttpURLConnection}
      */
@@ -41,6 +53,10 @@ public class ProtocolException extends Exception {
      * @return {@code true} if there should be a retry attempt.
      */
     public boolean shouldRetry() {
+        if (retryable) {
+            return true;
+        }
+
         if (connection == null) {
             return false;
         }

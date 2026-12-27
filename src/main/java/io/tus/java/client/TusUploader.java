@@ -25,6 +25,7 @@ public class TusUploader {
     private Proxy proxy;
     private TusInputStream input;
     private long offset;
+    private long requestOffset;
     private TusClient client;
     private TusUpload upload;
     private byte[] buffer;
@@ -83,6 +84,7 @@ public class TusUploader {
             connection = (HttpURLConnection) uploadURL.openConnection();
         }
         client.prepareConnection(connection);
+        requestOffset = offset;
         connection.setRequestProperty("Upload-Offset", Long.toString(offset));
         connection.setRequestProperty("Content-Type", "application/offset+octet-stream");
         connection.setRequestProperty("Expect", "100-continue");
@@ -406,22 +408,25 @@ public class TusUploader {
             connection.disconnect();
 
             if (!(responseCode >= 200 && responseCode < 300)) {
+                // 409 Conflict: The offset has changed since it was requested. The next attempt requests it again.
                 throw new ProtocolException("unexpected status code (" + responseCode + ") while uploading chunk",
-                        connection);
+                        connection,
+                        responseCode == 409);
             }
 
-            // TODO detect changes and seek accordingly
             long serverOffset = getHeaderFieldLong(connection, "Upload-Offset");
             if (serverOffset == -1) {
                 throw new ProtocolException("response to PATCH request contains no or invalid Upload-Offset header",
                         connection);
             }
             if (offset != serverOffset) {
+                // The server may accept only a part of the data. The next attempt can send the rest again.
                 throw new ProtocolException(
                         String.format("response contains different Upload-Offset value (%d) than expected (%d)",
                                 serverOffset,
                                 offset),
-                        connection);
+                        connection,
+                        serverOffset >= requestOffset && serverOffset < offset);
             }
 
             connection = null;
