@@ -825,7 +825,7 @@ public class TestTusClient extends MockServerProvider {
     }
 
     // A store whose equality depends on its content.
-    private static class MapStore extends LinkedHashMap<String, URL> implements TusURLStore {
+    private static final class MapStore extends LinkedHashMap<String, URL> implements TusURLStore {
         @Override
         public void set(String fingerprint, URL url) {
             put(fingerprint, url);
