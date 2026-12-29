@@ -3,6 +3,7 @@ package io.tus.java.client;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -13,6 +14,7 @@ import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.EOFException;
 import java.io.File;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
@@ -738,6 +740,117 @@ public class TestTusUploader extends MockServerProvider {
         ProtocolException e = assertThrows(ProtocolException.class, () -> attemptWithFile("/otherConflict"));
         assertFalse(e.shouldRetry());
         mockServer.verify(new HttpRequest().withPath("/files/otherConflict"), VerificationTimes.exactly(1));
+    }
+
+    /**
+     * Verifies, that the request is finished if the input fails, so that the server does not wait for more data, and
+     * that the next attempt continues from there.
+     * @throws Exception
+     */
+    @Test
+    public void testRequestIsFinishedIfInputFails() throws Exception {
+        mockHead("/inputFails", 0);
+        mockPatch("/inputFails", 0, "hello", offsetResponse(5));
+        mockHead("/inputFails", 5);
+        mockPatch("/inputFails", 5, " world", offsetResponse(11));
+
+        TusUpload upload = new TusUpload();
+        upload.setSize(11);
+        upload.setInputStream(new FailingOnceInputStream());
+        int[] attempts = {0};
+        TusExecutor executor = new TusExecutor() {
+            @Override
+            protected void makeAttempt() throws ProtocolException, IOException {
+                attempts[0]++;
+                TusUploader uploader = new TusClient().beginOrResumeUploadFromURL(upload,
+                        new URL(mockServerURL + "/inputFails"));
+                uploader.setChunkSize(5);
+                int uploaded;
+                do {
+                    uploaded = uploader.uploadChunk();
+                } while (uploaded > -1);
+                uploader.finish();
+            }
+        };
+        executor.setDelays(new int[]{1});
+
+        assertTrue(executor.makeAttempts());
+        assertEquals(2, attempts[0]);
+        mockServer.verify(new HttpRequest().withPath("/files/inputFails"), VerificationTimes.exactly(4));
+    }
+
+    /**
+     * Verifies, that the input can still be moved back to the start for a new upload after it has failed.
+     * @throws Exception
+     */
+    @Test
+    public void testStartAgainAfterInputFails() throws Exception {
+        mockPatch("/inputFailsFirst", 0, "hello", offsetResponse(5));
+        mockPatch("/inputFailsSecond", 0, "hello world", offsetResponse(11));
+
+        TusUpload upload = new TusUpload();
+        upload.setSize(11);
+        TusInputStream input = new TusInputStream(new FailingOnceInputStream());
+        TusUploader first = new TusUploader(new TusClient(), upload, new URL(mockServerURL + "/inputFailsFirst"),
+                input, 0);
+        first.setChunkSize(5);
+        assertEquals(5, first.uploadChunk());
+        assertThrows(IOException.class, first::uploadChunk);
+
+        TusUploader second = new TusUploader(new TusClient(), upload, new URL(mockServerURL + "/inputFailsSecond"),
+                input, 0);
+        int uploaded;
+        do {
+            uploaded = second.uploadChunk();
+        } while (uploaded > -1);
+        second.finish();
+        assertEquals(11, second.getOffset());
+    }
+
+    /**
+     * Verifies, that no data is skipped or sent twice if the same {@link TusUploader} is used after the input has failed,
+     * even if the server rejects the request.
+     * @throws Exception
+     */
+    @Test
+    public void testUploaderIsNotUsedAfterInputFails() throws Exception {
+        mockPatch("/inputFailsRejected", 0, "hello", new HttpResponse().withStatusCode(500));
+
+        TusUpload upload = new TusUpload();
+        upload.setSize(11);
+        TusUploader uploader = new TusUploader(new TusClient(), upload,
+                new URL(mockServerURL + "/inputFailsRejected"), new TusInputStream(new FailingOnceInputStream()), 0);
+
+        uploader.setChunkSize(5);
+        assertEquals(5, uploader.uploadChunk());
+        IOException inputError = assertThrows(IOException.class, uploader::uploadChunk);
+        assertEquals("input failed", inputError.getMessage());
+        assertSame(inputError, assertThrows(IOException.class, uploader::uploadChunk).getCause());
+        assertSame(inputError, assertThrows(IOException.class, () -> uploader.uploadChunk(5)).getCause());
+        mockServer.verify(new HttpRequest().withPath("/files/inputFailsRejected"), VerificationTimes.exactly(1));
+    }
+
+    // Provides "hello world", but fails once after the first five bytes.
+    private static class FailingOnceInputStream extends FilterInputStream {
+        private int reads;
+
+        FailingOnceInputStream() {
+            super(new ByteArrayInputStream("hello world".getBytes()));
+        }
+
+        @Override
+        public boolean markSupported() {
+            return false;
+        }
+
+        @Override
+        public int read(byte[] target, int offset, int length) throws IOException {
+            reads++;
+            if (reads == 2) {
+                throw new IOException("input failed");
+            }
+            return super.read(target, offset, reads == 1 ? Math.min(5, length) : length);
+        }
     }
 
     // Uploads a file, which contains "hello world", in requests of five bytes and with at most three attempts.

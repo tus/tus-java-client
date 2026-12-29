@@ -32,6 +32,7 @@ public class TusUploader {
     private int requestPayloadSize = 10 * 1024 * 1024;
     private int bytesRemainingForRequest;
     private long serverLength = -1;
+    private IOException inputError;
 
     private HttpURLConnection connection;
     private OutputStream output;
@@ -204,7 +205,7 @@ public class TusUploader {
 
         int bytesToRead = Math.min(getChunkSize(), bytesRemainingForRequest);
 
-        int bytesRead = input.read(buffer, bytesToRead);
+        int bytesRead = readInput(buffer, bytesToRead);
         if (bytesRead == -1) {
             // No bytes were read since the input stream is empty
             failIfInputEndedEarly();
@@ -261,7 +262,7 @@ public class TusUploader {
         openConnection();
 
         byte[] buf = new byte[chunkSize];
-        int bytesRead = input.read(buf, chunkSize);
+        int bytesRead = readInput(buf, chunkSize);
         if (bytesRead == -1) {
             // No bytes were read since the input stream is empty
             failIfInputEndedEarly();
@@ -277,6 +278,31 @@ public class TusUploader {
         offset += bytesRead;
 
         return bytesRead;
+    }
+
+    /**
+     * Read from the input. If this fails, the current request is finished, so that the server keeps the data and does
+     * not wait for more. Otherwise, the connection would stay open and the server may lock the upload for that long.
+     * This uploader can not be used afterwards, because the failed read may have consumed data which has not been sent.
+     * A new one requests the offset from the server and moves the input there.
+     *
+     * @param target The array to write the bytes to
+     * @param length Number of bytes to read at most
+     * @return Actual number of bytes read, or -1 at the end of the input
+     * @throws IOException Thrown if an exception occurs while reading from the source.
+     */
+    private int readInput(byte[] target, int length) throws IOException {
+        try {
+            return input.read(target, length);
+        } catch (IOException e) {
+            inputError = e;
+            try {
+                finishConnection();
+            } catch (IOException | ProtocolException ignored) {
+                // Do not let this hide the actual problem. The next attempt requests the offset again.
+            }
+            throw e;
+        }
     }
 
     /**
@@ -311,6 +337,10 @@ public class TusUploader {
      *                     server expects more data.
      */
     private boolean isUploadComplete() throws IOException {
+        if (inputError != null) {
+            throw new IOException("the input has failed before, so a new TusUploader is needed to continue",
+                    inputError);
+        }
         if (upload.getSize() > 0) {
             return upload.getSize() == offset;
         }
