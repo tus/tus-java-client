@@ -249,7 +249,11 @@ public class TusClient {
         URL uploadURL = new URL(connection.getURL(), urlStr);
 
         if (resumingEnabled) {
-            urlStore.set(upload.getFingerprint(), uploadURL);
+            if (upload.getFingerprint() == null) {
+                upload.setURLWithoutFingerprint(urlStore, uploadURL);
+            } else {
+                urlStore.set(upload.getFingerprint(), uploadURL);
+            }
         }
 
         return createUploader(upload, uploadURL, 0L);
@@ -294,7 +298,9 @@ public class TusClient {
             throw new ResumingNotEnabledException();
         }
 
-        URL uploadURL = urlStore.get(upload.getFingerprint());
+        URL uploadURL = upload.getFingerprint() == null
+                ? upload.getURLWithoutFingerprint(urlStore)
+                : urlStore.get(upload.getFingerprint());
         if (uploadURL == null) {
             throw new FingerprintNotFoundException(upload.getFingerprint());
         }
@@ -424,7 +430,11 @@ public class TusClient {
      */
     protected void uploadFinished(@NotNull TusUpload upload) {
         if (resumingEnabled && removeFingerprintOnSuccessEnabled) {
-            urlStore.remove(upload.getFingerprint());
+            if (upload.getFingerprint() != null) {
+                urlStore.remove(upload.getFingerprint());
+            } else if (upload.getURLWithoutFingerprint(urlStore) != null) {
+                upload.setURLWithoutFingerprint(urlStore, null);
+            }
         }
     }
 }

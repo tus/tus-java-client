@@ -18,6 +18,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 import org.junit.Test;
+import org.mockserver.matchers.Times;
 import org.mockserver.model.HttpRequest;
 import org.mockserver.model.HttpResponse;
 import org.mockserver.verify.VerificationTimes;
@@ -759,5 +760,85 @@ public class TestTusClient extends MockServerProvider {
 
         assertNull(store.get("fingerprint"));
 
+    }
+
+    /**
+     * Verifies, that uploads without a fingerprint are not mistaken for each other, but can still be resumed using the
+     * same object.
+     * @throws Exception
+     */
+    @Test
+    public void testUploadsWithoutFingerprint() throws Exception {
+        mockServer.when(new HttpRequest().withMethod("POST").withPath("/files"), Times.once())
+                .respond(new HttpResponse().withStatusCode(201).withHeader("Location", mockServerURL + "/first"));
+        mockServer.when(new HttpRequest().withMethod("POST").withPath("/files"))
+                .respond(new HttpResponse().withStatusCode(201).withHeader("Location", mockServerURL + "/second"));
+        mockServer.when(new HttpRequest().withMethod("HEAD"))
+                .respond(new HttpResponse().withStatusCode(200).withHeader("Upload-Offset", "5"));
+
+        TusClient client = new TusClient();
+        client.setUploadCreationURL(mockServerURL);
+        client.enableResuming(new TusURLMemoryStore());
+
+        TusUpload first = new TusUpload();
+        first.setSize(5);
+        first.setInputStream(new ByteArrayInputStream("hello".getBytes()));
+        TusUpload second = new TusUpload();
+        second.setSize(5);
+        second.setInputStream(new ByteArrayInputStream("world".getBytes()));
+
+        assertEquals(new URL(mockServerURL + "/first"), client.resumeOrCreateUpload(first).getUploadURL());
+
+        TusUploader uploader = client.resumeOrCreateUpload(second);
+        assertEquals(new URL(mockServerURL + "/second"), uploader.getUploadURL());
+        assertEquals(0, uploader.getOffset());
+
+        uploader = client.resumeOrCreateUpload(first);
+        assertEquals(new URL(mockServerURL + "/first"), uploader.getUploadURL());
+        assertEquals(5, uploader.getOffset());
+
+        // The object is used again for other content.
+        first.setInputStream(new ByteArrayInputStream("other".getBytes()));
+        assertEquals(0, client.resumeOrCreateUpload(first).getOffset());
+
+        // Another store does not know the upload, even if both are equal.
+        TusURLStore store = new MapStore();
+        TusURLStore otherStore = new MapStore();
+        assertEquals(store, otherStore);
+        client.enableResuming(store);
+        assertEquals(0, client.resumeOrCreateUpload(second).getOffset());
+        client.enableResuming(otherStore);
+        assertEquals(0, client.resumeOrCreateUpload(second).getOffset());
+
+        // The store can change in between.
+        otherStore.set("unrelated", mockServerURL);
+        assertEquals(5, client.resumeOrCreateUpload(second).getOffset());
+
+        // A client with another store does not remove the URL.
+        client.enableRemoveFingerprintOnSuccess();
+        client.enableResuming(store);
+        client.uploadFinished(second);
+        client.enableResuming(otherStore);
+        assertEquals(5, client.resumeOrCreateUpload(second).getOffset());
+        client.uploadFinished(second);
+        assertThrows(FingerprintNotFoundException.class, () -> client.resumeUpload(second));
+    }
+
+    // A store whose equality depends on its content.
+    private static class MapStore extends LinkedHashMap<String, URL> implements TusURLStore {
+        @Override
+        public void set(String fingerprint, URL url) {
+            put(fingerprint, url);
+        }
+
+        @Override
+        public URL get(String fingerprint) {
+            return super.get(fingerprint);
+        }
+
+        @Override
+        public void remove(String fingerprint) {
+            super.remove(fingerprint);
+        }
     }
 }
