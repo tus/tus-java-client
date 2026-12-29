@@ -6,6 +6,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.InputStream;
+import java.nio.charset.Charset;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -16,6 +17,9 @@ import java.util.Map;
  * {@link TusClient#resumeOrCreateUpload(TusUpload)}.
  */
 public class TusUpload {
+    // StandardCharsets is not available on Android before 4.4.
+    private static final Charset UTF_8 = Charset.forName("UTF-8");
+
     private long size;
     private InputStream input;
     private TusInputStream tusInputStream;
@@ -128,7 +132,7 @@ public class TusUpload {
 
     /**
      * Encode the metadata into a string according to the specification, so it can be
-     * used as the value for the Upload-Metadata header.
+     * used as the value for the Upload-Metadata header. The values are encoded as UTF-8.
      *
      * @return Encoded metadata
      */
@@ -144,7 +148,7 @@ public class TusUpload {
             if (!firstElement) {
                 encoded += ",";
             }
-            encoded += entry.getKey() + " " + base64Encode(entry.getValue().getBytes());
+            encoded += entry.getKey() + " " + base64Encode(entry.getValue().getBytes(UTF_8));
 
             firstElement = false;
         }
