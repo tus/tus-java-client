@@ -6,6 +6,8 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.InputStream;
+import java.lang.ref.WeakReference;
+import java.net.URL;
 import java.nio.charset.Charset;
 import java.util.HashMap;
 import java.util.Map;
@@ -24,6 +26,8 @@ public class TusUpload {
     private InputStream input;
     private TusInputStream tusInputStream;
     private String fingerprint;
+    private WeakReference<TusURLStore> urlStore;
+    private URL urlWithoutFingerprint;
     private Map<String, String> metadata;
 
     /**
@@ -88,6 +92,27 @@ public class TusUpload {
     }
 
     /**
+     * Remember the upload URL if there is no fingerprint. Then nothing tells whether two uploads have the same content,
+     * so the URL is not put into the {@link TusURLStore}, but only kept for this object and its current input stream.
+     * @param store The store which would have been used. The URL is not returned for others, because they may belong to
+     *              another server.
+     * @param url Upload URL or null to forget it.
+     */
+    void setURLWithoutFingerprint(TusURLStore store, URL url) {
+        urlStore = new WeakReference<TusURLStore>(store);
+        urlWithoutFingerprint = url;
+    }
+
+    /**
+     * Returns the upload URL which was remembered because there is no fingerprint.
+     * @param store The store which would have been used.
+     * @return Upload URL or null if there is none for this store.
+     */
+    URL getURLWithoutFingerprint(TusURLStore store) {
+        return urlStore != null && urlStore.get() == store ? urlWithoutFingerprint : null;
+    }
+
+    /**
      * Returns the input stream of the file to upload.
      * @return {@link InputStream}
      */
@@ -110,6 +135,7 @@ public class TusUpload {
      */
     public void setInputStream(InputStream inputStream) {
         input = inputStream;
+        urlWithoutFingerprint = null;
         tusInputStream = new TusInputStream(inputStream);
     }
 
