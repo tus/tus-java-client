@@ -101,7 +101,10 @@ public class TusUploader {
         connection.setDoOutput(true);
         connection.setChunkedStreamingMode(0);
         try {
-            output = connection.getOutputStream();
+            int writeTimeout = client.getWriteTimeout();
+            output = writeTimeout > 0
+                    ? new WriteTimeoutStream(connection, writeTimeout)
+                    : connection.getOutputStream();
         } catch (java.net.ProtocolException pe) {
             // If we already have a response code available, our expectation using the "Expect: 100-
             // continue" header failed and we should handle this response.

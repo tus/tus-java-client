@@ -128,6 +128,15 @@ Proxy myProxy = new Proxy(...);
 client.setProxy(myProxy);
 ```
 
+### Why does my upload hang without an error?
+
+By default, the client can wait forever if the server or the network stops responding during a request. Set both timeouts to get an exception instead, so that `TusExecutor` can try again. The upload continues where it stopped if resuming is enabled.
+
+```java
+client.setReadTimeout(2 * 60 * 1000); // no response from the server
+client.setWriteTimeout(2 * 60 * 1000); // no content can be sent
+```
+
 ## License
 
 MIT

@@ -27,6 +27,7 @@ public class TusClient {
     private Map<String, String> headers;
     private int connectTimeout = 5000;
     private int readTimeout;
+    private int writeTimeout;
 
     /**
      * Create a new tus client.
@@ -189,6 +190,8 @@ public class TusClient {
      * once an upload is complete. Two minutes are a good start.
      * This timeout does not apply while data is being sent.
      *
+     * @see #setWriteTimeout(int)
+     *
      * @param timeout in milliseconds, or 0 for no timeout
      */
     public void setReadTimeout(int timeout) {
@@ -204,6 +207,41 @@ public class TusClient {
      */
     public int getReadTimeout() {
         return readTimeout;
+    }
+
+    /**
+     * Sets how long the network may accept no data while the content of an upload is being sent, for example because
+     * the server has stopped reading. If the time is exceeded, {@link TusUploader#uploadChunk()} or
+     * {@link TusUploader#finish()} throws a {@link java.net.SocketTimeoutException}. {@link TusExecutor} then tries
+     * again. If resuming is enabled, {@link #resumeOrCreateUpload(TusUpload)} continues at the server's offset.
+     * The default is 0, which means that the client may wait forever. Setting a timeout is recommended, together with
+     * {@link #setReadTimeout(int)}, which applies once all data has been handed to the network. Two minutes are a good
+     * start. Avoid much shorter ones: The operating system collects data before sending it, so many seconds can pass
+     * between two writes on a slow but working connection.
+     * Neither a slow input nor a pause between two calls of {@link TusUploader#uploadChunk()} counts.
+     * The connection is closed in the background after the timeout. With HTTPS, Java can only do this once the network
+     * reports an error or accepts data again.
+     * While data is being sent, this uses one additional thread for each upload.
+     *
+     * @param timeout in milliseconds, or 0 for no timeout
+     * @throws IllegalArgumentException Thrown if the timeout is negative
+     */
+    public void setWriteTimeout(int timeout) {
+        if (timeout < 0) {
+            throw new IllegalArgumentException("timeout must not be negative");
+        }
+        writeTimeout = timeout;
+    }
+
+    /**
+     * Returns the write timeout.
+     *
+     * @see #setWriteTimeout(int)
+     *
+     * @return Timeout in milliseconds, or 0 for no timeout.
+     */
+    public int getWriteTimeout() {
+        return writeTimeout;
     }
 
     /**
