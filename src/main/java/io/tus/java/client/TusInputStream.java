@@ -53,15 +53,12 @@ class TusInputStream {
      *                     before the data which the stream can still provide.
      */
     public void seekTo(long position) throws IOException {
+        checkSeekBack(position);
+
         if (lastMark != -1) {
             stream.reset();
             bytesRead = lastMark;
             lastMark = -1;
-        }
-
-        if (position < bytesRead) {
-            throw new IOException("cannot seek back to position " + position + " because the stream is at position "
-                    + bytesRead);
         }
 
         // InputStream#skip may skip fewer bytes than requested, or none at all, before the end of the stream.
@@ -75,6 +72,21 @@ class TusInputStream {
                 skipped = 1;
             }
             bytesRead += skipped;
+        }
+    }
+
+    /**
+     * Check whether the position is before the last mark, without moving the stream. Going back can still fail if the
+     * mark has been invalidated, because too much has been read since then.
+     *
+     * @param position Absolute position to seek to
+     * @throws IOException Thrown if the position is before the last mark, or before the current position without one.
+     */
+    void checkSeekBack(long position) throws IOException {
+        long earliest = lastMark != -1 ? lastMark : bytesRead;
+        if (position < earliest) {
+            throw new IOException("cannot seek back to position " + position + " because the stream can only go back "
+                    + "to position " + earliest);
         }
     }
 

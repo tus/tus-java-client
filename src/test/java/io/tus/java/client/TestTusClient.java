@@ -13,6 +13,7 @@ import java.net.Proxy.Type;
 import java.net.ServerSocket;
 import java.net.SocketTimeoutException;
 import java.net.URL;
+import java.nio.file.Files;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -470,6 +471,102 @@ public class TestTusClient extends MockServerProvider {
         } catch (ProtocolException e) {
             assertTrue(e.getMessage().contains("upload length (10)"));
             assertFalse(e.shouldRetry());
+        }
+    }
+
+    /**
+     * Verifies, that no other upload is created if the input can not go back to the start, but that a new input
+     * stream can be used.
+     * @throws Exception
+     */
+    @Test
+    public void testNoNewUploadIfInputCannotGoBack() throws Exception {
+        mockServer.when(new HttpRequest().withMethod("POST").withPath("/files"))
+                .respond(new HttpResponse().withStatusCode(201).withHeader("Location", mockServerURL + "/back"));
+        mockServer.when(new HttpRequest().withPath("/files/back").withHeader("Upload-Offset", "0"))
+                .respond(new HttpResponse().withStatusCode(204).withHeader("Upload-Offset", "5"));
+        mockServer.when(new HttpRequest().withPath("/files/back").withHeader("Upload-Offset", "5"))
+                .respond(new HttpResponse().withStatusCode(204).withHeader("Upload-Offset", "10"));
+
+        TusClient client = new TusClient();
+        client.setUploadCreationURL(mockServerURL);
+        TusUpload upload = new TusUpload();
+        upload.setSize(10);
+        upload.setInputStream(new ByteArrayInputStream(new byte[10]));
+
+        TusUploader uploader = client.createUpload(upload);
+        uploader.setRequestPayloadSize(5);
+        assertEquals(5, uploader.uploadChunk());
+        // The second request can not be repeated from the start of the input.
+        assertEquals(5, uploader.uploadChunk());
+
+        IOException e = assertThrows(IOException.class, () -> client.createUpload(upload));
+        assertTrue(e.getMessage().contains("cannot seek back"));
+        mockServer.verify(new HttpRequest().withMethod("POST").withPath("/files"), VerificationTimes.once());
+
+        upload.setInputStream(new ByteArrayInputStream(new byte[10]));
+        assertEquals(0, client.createUpload(upload).getOffset());
+    }
+
+    /**
+     * Verifies, that a failed creation of another upload does not move the input of the current one.
+     * @throws Exception
+     */
+    @Test
+    public void testFailedCreationKeepsInput() throws Exception {
+        mockServer.when(new HttpRequest().withMethod("POST").withPath("/files"), Times.once())
+                .respond(new HttpResponse().withStatusCode(201).withHeader("Location", mockServerURL + "/keep"));
+        mockServer.when(new HttpRequest().withMethod("POST").withPath("/files"))
+                .respond(new HttpResponse().withStatusCode(503));
+        mockServer.when(new HttpRequest().withPath("/files/keep").withHeader("Upload-Offset", "0"))
+                .respond(new HttpResponse().withStatusCode(204).withHeader("Upload-Offset", "5"));
+        mockServer.when(new HttpRequest().withPath("/files/keep").withHeader("Upload-Offset", "5"))
+                .respond(new HttpResponse().withStatusCode(204).withHeader("Upload-Offset", "10"));
+
+        TusClient client = new TusClient();
+        client.setUploadCreationURL(mockServerURL);
+        TusUpload upload = new TusUpload();
+        upload.setSize(10);
+        upload.setInputStream(new ByteArrayInputStream("abcdefghij".getBytes()));
+
+        TusUploader uploader = client.createUpload(upload);
+        uploader.setRequestPayloadSize(5);
+        assertEquals(5, uploader.uploadChunk());
+        assertThrows(ProtocolException.class, () -> client.createUpload(upload));
+        assertEquals(5, uploader.uploadChunk());
+        uploader.finish();
+
+        mockServer.verify(new HttpRequest().withPath("/files/keep").withHeader("Upload-Offset", "5")
+                .withBody("fghij".getBytes()));
+    }
+
+    /**
+     * Verifies, that an upload is neither resumed nor considered complete if the server's offset is invalid.
+     * @throws Exception
+     */
+    @Test
+    public void testResumeWithInvalidOffset() throws Exception {
+        File file = File.createTempFile("tus-offset", null);
+        Files.write(file.toPath(), new byte[10]);
+        TusUpload upload = new TusUpload(file);
+        try {
+            for (String offset : new String[] {"abc", "-1", "-5", "11", "99999999999999999999"}) {
+                String path = "/files/offset" + offset;
+                mockServer.when(new HttpRequest()
+                        .withPath(path))
+                        .respond(new HttpResponse()
+                                .withStatusCode(204)
+                                .withHeader("Tus-Resumable", TusClient.TUS_VERSION)
+                                .withHeader("Upload-Offset", offset));
+
+                ProtocolException e = assertThrows(ProtocolException.class,
+                        () -> new TusClient().beginOrResumeUploadFromURL(upload, new URL(mockServerURL, path)));
+                assertTrue(e.getMessage().contains("invalid upload offset (" + offset + ")"));
+                assertFalse(e.shouldRetry());
+            }
+        } finally {
+            upload.getInputStream().close();
+            file.delete();
         }
     }
 

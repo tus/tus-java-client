@@ -68,6 +68,27 @@ public class TestTusInputStream {
     }
 
     /**
+     * Verifies, that a position before the mark is an error which does not move the stream.
+     * @throws IOException
+     */
+    @Test
+    public void testSeekBeforeMark() throws IOException {
+        TusInputStream input = new TusInputStream(new ByteArrayInputStream("abcdef".getBytes()));
+        byte[] buffer = new byte[1];
+        input.seekTo(2);
+        input.mark(10);
+        assertEquals(1, input.read(buffer, 1));
+
+        assertThrows(IOException.class, () -> input.seekTo(1));
+        assertEquals(1, input.read(buffer, 1));
+        assertEquals('d', buffer[0]);
+
+        input.seekTo(2);
+        assertEquals(1, input.read(buffer, 1));
+        assertEquals('c', buffer[0]);
+    }
+
+    /**
      * Verifies, that seeking to the same position again does not move the stream, also after its end was reached.
      * @throws IOException
      */
