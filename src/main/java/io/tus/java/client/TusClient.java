@@ -255,7 +255,9 @@ public class TusClient {
      * @return Use {@link TusUploader} to upload the file's chunks.
      * @throws ProtocolException Thrown if the remote server sent an unexpected response, e.g.
      * wrong status codes or missing/invalid headers.
-     * @throws IOException Thrown if an exception occurs while issuing the HTTP request.
+     * @throws IOException Thrown if an exception occurs while issuing the HTTP request, or if the input stream has
+     * already been read too far to go back to the start. In this case, set a new one using
+     * {@link TusUpload#setInputStream(java.io.InputStream)}.
      */
     public TusUploader createUpload(@NotNull TusUpload upload) throws ProtocolException, IOException {
         HttpURLConnection connection = openConnection(uploadCreationURL);
@@ -268,6 +270,9 @@ public class TusClient {
         }
 
         connection.addRequestProperty("Upload-Length", Long.toString(upload.getSize()));
+
+        // If the input is known to be unable to go back to the start, do not leave an empty upload on the server.
+        upload.getTusInputStream().checkSeekBack(0);
         connection.connect();
 
         int responseCode = connection.getResponseCode();
@@ -381,7 +386,12 @@ public class TusClient {
         if (offsetStr == null || offsetStr.length() == 0) {
             throw new ProtocolException("missing upload offset in response for resuming upload", connection);
         }
-        long offset = Long.parseLong(offsetStr);
+        long offset = TusUploader.getHeaderFieldLong(connection, "Upload-Offset");
+        // A file can be skipped beyond its end. Without this check, the upload would then look complete.
+        if (offset < 0 || upload.getSize() > 0 && offset > upload.getSize()) {
+            throw new ProtocolException("invalid upload offset (" + offsetStr + ") in response for resuming upload "
+                    + "with a size of " + upload.getSize(), connection);
+        }
 
         // If the source is shorter than what the server expects, the upload can never be completed. A size of zero may
         // also mean that the size has never been set. In this case, the uploader checks it at the end of the source.
