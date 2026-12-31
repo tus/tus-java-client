@@ -16,8 +16,16 @@ allprojects {
 
 // We compile the library using Java 1.7 compatibility
 // in order to ensure interoperability with older Android platforms.
-sourceCompatibility = 1.8
-targetCompatibility = 1.8
+java {
+    sourceCompatibility = 1.8
+    targetCompatibility = 1.8
+}
+
+// Only the tests need a newer version, because MockServer does.
+compileTestJava {
+    sourceCompatibility = 17
+    targetCompatibility = 17
+}
 
 // load version number from file
 def config = new ConfigSlurper().parse(new File("${projectDir}/src/main/resources/tus-java-client-version/version.properties").toURI().toURL())
@@ -26,7 +34,7 @@ version = config.versionNumber
 dependencies {
     implementation 'org.jetbrains:annotations:26.1.0'
     testImplementation 'junit:junit:4.13.2'
-    testImplementation 'org.mock-server:mockserver-junit-rule:5.15.0'
+    testImplementation 'org.mock-server:mockserver-junit-rule:7.0.0'
     testImplementation 'org.mockito:mockito-core:5.23.0'
 }
 
