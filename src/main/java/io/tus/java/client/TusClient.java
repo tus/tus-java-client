@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * This class is used for creating or resuming uploads.
@@ -260,6 +261,7 @@ public class TusClient {
      * {@link TusUpload#setInputStream(java.io.InputStream)}.
      */
     public TusUploader createUpload(@NotNull TusUpload upload) throws ProtocolException, IOException {
+        Objects.requireNonNull(uploadCreationURL, "call setUploadCreationURL() before creating an upload");
         HttpURLConnection connection = openConnection(uploadCreationURL);
         connection.setRequestMethod("POST");
         prepareConnection(connection);

@@ -153,6 +153,16 @@ public class TestTusClient extends MockServerProvider {
     }
 
     /**
+     * Verifies that the error says what is missing if there is no URL for creating an upload.
+     */
+    @Test
+    public void testCreateUploadWithoutURL() {
+        NullPointerException error = assertThrows(NullPointerException.class,
+                () -> new TusClient().createUpload(new TusUpload()));
+        assertTrue(error.getMessage().contains("setUploadCreationURL()"));
+    }
+
+    /**
      * Tests if a missing location header causes an exception as expected.
      * @throws Exception if unreachable code has been reached.
      */
